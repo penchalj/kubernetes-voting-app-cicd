@@ -357,76 +357,84 @@ Wait until the `ADDRESS` field is populated (can take 1–5 minutes). Then open:
 
 ---
 
-## CI/CD Pipeline (GitHub Actions)
+## CI/CD Pipeline (GitHub Actions + Argo CD GitOps)
 
-The pipeline automatically:
+The pipeline follows a **GitOps** model: GitHub Actions handles CI (code analysis, image build and push) and writes the new image tags back to Git. **Argo CD** watches `k8s/base` and syncs every change to the EKS cluster automatically. The pipeline never runs `kubectl` against the cluster and holds no AWS credentials.
 
-1. Builds Docker images for `vote`, `result`, and `worker`
-2. Pushes them to Docker Hub
-3. Configures AWS credentials
-4. Updates kubeconfig for the EKS cluster
-5. Applies the Kubernetes manifests
+**Workflow:** `.github/workflows/ci-cd-pipeline.yml`, a single job (`build-sonar-update`) on `ubuntu-latest`
 
-**Trigger:** Push to the `main` branch (or manual `workflow_dispatch`)
+**Trigger:** push to `main` that changes `vote/**`, `result/**`, `worker/**` or the workflow file itself, or a manual `workflow_dispatch`
 
-### Pipeline Diagram
+### Pipeline Block Diagram
 
 ```mermaid
 flowchart LR
-    Dev[Developer] -->|git push main /<br/>workflow_dispatch| GH[GitHub Actions<br/>ci-cd-pipeline.yml]
+    Dev([Developer]) -->|git push main| Trig{{"Trigger<br/>paths: vote/ result/ worker/<br/>or workflow_dispatch"}}
 
-    subgraph CI["CI: Build & Push"]
-        direction TB
-        Login[Docker Hub login<br/>DOCKERHUB_USERNAME / TOKEN]
-        Login --> BV[Build vote image<br/>Python]
-        Login --> BR[Build result image<br/>Node.js]
-        Login --> BW[Build worker image<br/>.NET]
-        BV --> Push[Push images]
-        BR --> Push
-        BW --> Push
+    subgraph CI["GitHub Actions: build-sonar-update (CI)"]
+        direction LR
+        S1["1 · Checkout<br/>fetch-depth 0"] --> S2["2 · SonarCloud<br/>scan"] --> S3["3 · Docker Hub<br/>login"] --> S4["4 · Build & push<br/>vote · result · worker<br/>:latest + :SHA"] --> S5["5 · Update image<br/>tags in k8s/base"] --> S6["6 · Commit & push<br/>github-actions bot"]
     end
 
-    subgraph CD["CD: Deploy to EKS"]
-        direction TB
-        AWS[Configure AWS credentials<br/>AWS_ACCESS_KEY_ID / SECRET]
-        AWS --> Kube[aws eks update-kubeconfig<br/>voting-app-cluster]
-        Kube --> Apply[kubectl apply -f k8s/]
+    subgraph CD["Argo CD on Amazon EKS (CD)"]
+        direction LR
+        Argo["Argo CD<br/>voting-app<br/>auto-sync · prune<br/>self-heal"] --> Apps["vote · result · worker<br/>redis · postgres<br/>namespace default"]
+        Ingress["NGINX Ingress<br/>/vote · /result"] --> Apps
     end
 
-    GH --> Login
-    Push --> Hub[(Docker Hub)]
-    Push --> AWS
-    Apply --> EKS[Amazon EKS<br/>voting-app-cluster]
-    Hub -. image pull .-> EKS
-    EKS --> Ingress[NGINX Ingress<br/>/vote · /result]
+    Trig --> S1
+    S6 --> Git[("Git repo<br/>k8s/base<br/>Kustomize")]
+    Git -->|watches HEAD| Argo
+    User([User]) -->|HTTP| Ingress
+
+    S2 -.-> Sonar[["SonarCloud<br/>quality report"]]
+    S4 -.-> Hub[("Docker Hub<br/>penchaljdevops/*")]
+    Hub -.->|image pull| Apps
+
+    classDef ci fill:#E3F2FD,stroke:#1565C0,color:#0D2A4A
+    classDef cd fill:#E8F5E9,stroke:#2E7D32,color:#123D17
+    classDef ext fill:#FFF3E0,stroke:#EF6C00,color:#4A2600
+    class S1,S2,S3,S4,S5,S6 ci
+    class Argo,Apps,Ingress cd
+    class Sonar,Hub,Git,Trig ext
 ```
+
+### Pipeline Stages
+
+| # | Stage | What happens | Tool |
+|---|---|---|---|
+| 1 | Checkout | Full history (`fetch-depth: 0`) so SonarCloud can analyze it properly | `actions/checkout@v4` |
+| 2 | Static code analysis | Scans `vote`, `result` and `worker` (excluding `node_modules`, `bin`, `obj`) | SonarCloud |
+| 3 | Registry login | Authenticates to Docker Hub | `docker/login-action@v3` |
+| 4 | Build & push | Builds and pushes `vote-app`, `result-app` and `worker-app`, each tagged `latest` and with the commit SHA | `docker/build-push-action@v5` |
+| 5 | Update manifests | Writes the SHA-tagged images into `k8s/base/{vote,result,worker}-deployment.yml` | `sed` |
+| 6 | GitOps commit | Commits and pushes the manifest change as `github-actions[bot]` (only when something changed) | `git` |
+| 7 | Continuous delivery | Detects the new commit and syncs `k8s/base` to the cluster with auto-sync, prune and self-heal | Argo CD |
+
+The bot commit only touches `k8s/base/`, which is outside the workflow's path filter, so it does not start the pipeline again.
 
 ### Required GitHub Secrets
 
 | Secret Name | Description |
 |---|---|
-| `DOCKERHUB_USERNAME` | Your Docker Hub username |
+| `SONAR_TOKEN` | SonarCloud token (organization `penchalj`) |
+| `DOCKERHUB_USERNAME` | Docker Hub username |
 | `DOCKERHUB_TOKEN` | Docker Hub access token |
-| `AWS_ACCESS_KEY_ID` | AWS IAM access key |
-| `AWS_SECRET_ACCESS_KEY` | AWS IAM secret key |
 
-### Example Workflow Snippet
+`GITHUB_TOKEN` is provided automatically. The job requests `contents: write` so it can push the updated manifests.
 
-```yaml
-- name: Configure AWS Credentials
-  uses: aws-actions/configure-aws-credentials@v4
-  with:
-    aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
-    aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-    aws-region: us-east-1
+### Argo CD Setup
 
-- name: Update Kubeconfig
-  run: |
-    aws eks update-kubeconfig --name voting-app-cluster --region us-east-1
+Install Argo CD in the cluster, then register the application once:
 
-- name: Apply Kubernetes Manifests
-  run: kubectl apply -f k8s/
+```bash
+kubectl create namespace argocd
+kubectl apply -n argocd -f https://raw.githubusercontent.com/argoproj/argo-cd/stable/manifests/install.yaml
+
+kubectl apply -f argocd/voting-app.yaml
 ```
+
+From then on, every successful pipeline run is deployed automatically. Manual changes to the cluster are reverted by self-heal.
 
 ---
 
