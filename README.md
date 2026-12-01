@@ -365,6 +365,11 @@ The pipeline follows a **GitOps** model: GitHub Actions handles **CI** (scan, bu
 
 ### Pipeline Block Diagram
 
+![CI/CD Pipeline: GitHub Actions + Argo CD GitOps](docs/images/cicd-pipeline.png)
+
+<details>
+<summary>Mermaid source (editable)</summary>
+
 ```mermaid
 flowchart LR
     Dev([Developer]) -->|git push main<br/>vote/ result/ worker/| Repo
@@ -394,26 +399,24 @@ flowchart LR
     subgraph K8S["Kubernetes cluster (Amazon EKS), namespace: default"]
         direction TB
         Ingress[NGINX Ingress<br/>/vote · /result]
-        Vote[vote x2]
-        Redis[(redis)]
-        Worker[worker]
-        Result[result]
-        PG[(postgres + PVC)]
-        Ingress --> Vote --> Redis --> Worker --> PG
-        Ingress --> Result --> PG
+        Vote[vote x2] --> Redis[(redis)]
+        Redis --> Worker[worker]
+        Worker --> PG[(postgres + PVC)]
+        Result[result] --> PG
+        Ingress --> Vote
+        Ingress --> Result
     end
 
-    SC[(SonarCloud)]
-    Hub[(Docker Hub<br/>penchaljdevops/*)]
-
-    Repo -->|trigger on push| CI
-    CI -.->|code analysis| SC
-    CI -->|push images| Hub
-    CI -->|commit new image tags| Manifests
-    Manifests -->|watched by| CD
-    CD -->|apply desired state| K8S
-    Hub -.->|image pull :SHA| K8S
+    Repo --> Checkout
+    Sonar -.-> SC[(SonarCloud)]
+    Build --> Hub[(Docker Hub<br/>penchaljdevops/*)]
+    Commit --> Manifests
+    Manifests --> Watch
+    Sync -->|apply desired state| K8S
+    Hub -. image pull :SHA .-> K8S
 ```
+
+</details>
 
 ### Pipeline Stages
 
