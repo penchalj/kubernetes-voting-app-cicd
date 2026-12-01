@@ -365,11 +365,6 @@ The pipeline follows a **GitOps** model: GitHub Actions handles **CI** (scan, bu
 
 ### Pipeline Block Diagram
 
-![CI/CD Pipeline: GitHub Actions + Argo CD GitOps](docs/images/cicd-pipeline.png)
-
-<details>
-<summary>Mermaid source (editable)</summary>
-
 ```mermaid
 flowchart LR
     Dev([Developer]) -->|git push main<br/>vote/ result/ worker/| Repo
@@ -415,8 +410,6 @@ flowchart LR
     Sync -->|apply desired state| K8S
     Hub -. image pull :SHA .-> K8S
 ```
-
-</details>
 
 ### Pipeline Stages
 
