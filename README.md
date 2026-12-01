@@ -369,6 +369,38 @@ The pipeline automatically:
 
 **Trigger:** Push to the `main` branch (or manual `workflow_dispatch`)
 
+### Pipeline Diagram
+
+```mermaid
+flowchart LR
+    Dev[Developer] -->|git push main /<br/>workflow_dispatch| GH[GitHub Actions<br/>ci-cd-pipeline.yml]
+
+    subgraph CI["CI: Build & Push"]
+        direction TB
+        Login[Docker Hub login<br/>DOCKERHUB_USERNAME / TOKEN]
+        Login --> BV[Build vote image<br/>Python]
+        Login --> BR[Build result image<br/>Node.js]
+        Login --> BW[Build worker image<br/>.NET]
+        BV --> Push[Push images]
+        BR --> Push
+        BW --> Push
+    end
+
+    subgraph CD["CD: Deploy to EKS"]
+        direction TB
+        AWS[Configure AWS credentials<br/>AWS_ACCESS_KEY_ID / SECRET]
+        AWS --> Kube[aws eks update-kubeconfig<br/>voting-app-cluster]
+        Kube --> Apply[kubectl apply -f k8s/]
+    end
+
+    GH --> Login
+    Push --> Hub[(Docker Hub)]
+    Push --> AWS
+    Apply --> EKS[Amazon EKS<br/>voting-app-cluster]
+    Hub -. image pull .-> EKS
+    EKS --> Ingress[NGINX Ingress<br/>/vote · /result]
+```
+
 ### Required GitHub Secrets
 
 | Secret Name | Description |
