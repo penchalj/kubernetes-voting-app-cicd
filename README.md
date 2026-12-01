@@ -394,21 +394,25 @@ flowchart LR
     subgraph K8S["Kubernetes cluster (Amazon EKS), namespace: default"]
         direction TB
         Ingress[NGINX Ingress<br/>/vote · /result]
-        Vote[vote x2] --> Redis[(redis)]
-        Redis --> Worker[worker]
-        Worker --> PG[(postgres + PVC)]
-        Result[result] --> PG
-        Ingress --> Vote
-        Ingress --> Result
+        Vote[vote x2]
+        Redis[(redis)]
+        Worker[worker]
+        Result[result]
+        PG[(postgres + PVC)]
+        Ingress --> Vote --> Redis --> Worker --> PG
+        Ingress --> Result --> PG
     end
 
-    Repo --> Checkout
-    Sonar -.-> SC[(SonarCloud)]
-    Build --> Hub[(Docker Hub<br/>penchaljdevops/*)]
-    Commit --> Manifests
-    Manifests --> Watch
-    Sync -->|apply desired state| K8S
-    Hub -. image pull :SHA .-> K8S
+    SC[(SonarCloud)]
+    Hub[(Docker Hub<br/>penchaljdevops/*)]
+
+    Repo -->|trigger on push| CI
+    CI -.->|code analysis| SC
+    CI -->|push images| Hub
+    CI -->|commit new image tags| Manifests
+    Manifests -->|watched by| CD
+    CD -->|apply desired state| K8S
+    Hub -.->|image pull :SHA| K8S
 ```
 
 ### Pipeline Stages
