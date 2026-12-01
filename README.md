@@ -365,7 +365,7 @@ The pipeline follows a **GitOps** model: GitHub Actions handles **CI** (scan, bu
 
 ### Pipeline Block Diagram
 
-![CI/CD Pipeline: GitHub Actions + Argo CD GitOps](docs/images/docs/images/cicd-pipeline_.png)
+![CI/CD Pipeline: GitHub Actions + Argo CD GitOps](docs/images/cicd-pipeline_.png)
 
 <details>
 <summary>Mermaid source (editable)</summary>
