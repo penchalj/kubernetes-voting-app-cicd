@@ -359,82 +359,92 @@ Wait until the `ADDRESS` field is populated (can take 1–5 minutes). Then open:
 
 ## CI/CD Pipeline (GitHub Actions + Argo CD GitOps)
 
-The pipeline follows a **GitOps** model: GitHub Actions handles CI (code analysis, image build and push) and writes the new image tags back to Git. **Argo CD** watches `k8s/base` and syncs every change to the EKS cluster automatically. The pipeline never runs `kubectl` against the cluster and holds no AWS credentials.
+The pipeline follows a **GitOps** model: GitHub Actions handles **CI** (scan, build, push, update manifests) and **Argo CD** handles **CD** by continuously syncing the cluster to the manifests in Git. The pipeline itself never runs `kubectl` against the cluster and needs no cluster or AWS credentials.
 
-**Workflow:** `.github/workflows/ci-cd-pipeline.yml`, a single job (`build-sonar-update`) on `ubuntu-latest`
-
-**Trigger:** push to `main` that changes `vote/**`, `result/**`, `worker/**` or the workflow file itself, or a manual `workflow_dispatch`
+**Trigger:** Push to `main` touching `vote/**`, `result/**`, `worker/**` or the workflow file (or manual `workflow_dispatch`). Manifest-only commits under `k8s/` do not re-trigger CI, so the bot's commit back to `main` can't start a build loop.
 
 ### Pipeline Block Diagram
 
 ```mermaid
 flowchart LR
-    Dev([Developer]) -->|git push main| Trig{{"Trigger<br/>paths: vote/ result/ worker/<br/>or workflow_dispatch"}}
+    Dev([Developer]) -->|git push main<br/>vote/ result/ worker/| Repo
 
-    subgraph CI["GitHub Actions: build-sonar-update (CI)"]
-        direction LR
-        S1["1 · Checkout<br/>fetch-depth 0"] --> S2["2 · SonarCloud<br/>scan"] --> S3["3 · Docker Hub<br/>login"] --> S4["4 · Build & push<br/>vote · result · worker<br/>:latest + :SHA"] --> S5["5 · Update image<br/>tags in k8s/base"] --> S6["6 · Commit & push<br/>github-actions bot"]
+    subgraph GIT["GitHub Repository: kubernetes-voting-app-cicd"]
+        Repo[App source<br/>vote · result · worker]
+        Manifests[k8s/base/<br/>Kustomize manifests]
     end
 
-    subgraph CD["Argo CD on Amazon EKS (CD)"]
-        direction LR
-        Argo["Argo CD<br/>voting-app<br/>auto-sync · prune<br/>self-heal"] --> Apps["vote · result · worker<br/>redis · postgres<br/>namespace default"]
-        Ingress["NGINX Ingress<br/>/vote · /result"] --> Apps
+    subgraph CI["CI: GitHub Actions (ci-cd-pipeline.yml)"]
+        direction TB
+        Checkout[1. Checkout<br/>fetch-depth: 0]
+        Sonar[2. SonarCloud scan<br/>vote · result · worker]
+        Build[3. Docker build & push<br/>vote-app · result-app · worker-app<br/>tags: latest + commit SHA]
+        Bump[4. Update image tags<br/>in k8s/base/*-deployment.yml]
+        Commit[5. Commit & push manifests<br/>github-actions bot]
+        Checkout --> Sonar --> Build --> Bump --> Commit
     end
 
-    Trig --> S1
-    S6 --> Git[("Git repo<br/>k8s/base<br/>Kustomize")]
-    Git -->|watches HEAD| Argo
-    User([User]) -->|HTTP| Ingress
+    subgraph CD["CD: Argo CD (argocd/voting-app.yaml)"]
+        direction TB
+        Watch[Watch repo<br/>path: k8s/base · HEAD]
+        Sync[Automated sync<br/>prune + selfHeal]
+        Watch --> Sync
+    end
 
-    S2 -.-> Sonar[["SonarCloud<br/>quality report"]]
-    S4 -.-> Hub[("Docker Hub<br/>penchaljdevops/*")]
-    Hub -.->|image pull| Apps
+    subgraph K8S["Kubernetes cluster (Amazon EKS), namespace: default"]
+        direction TB
+        Ingress[NGINX Ingress<br/>/vote · /result]
+        Vote[vote x2] --> Redis[(redis)]
+        Redis --> Worker[worker]
+        Worker --> PG[(postgres + PVC)]
+        Result[result] --> PG
+        Ingress --> Vote
+        Ingress --> Result
+    end
 
-    classDef ci fill:#E3F2FD,stroke:#1565C0,color:#0D2A4A
-    classDef cd fill:#E8F5E9,stroke:#2E7D32,color:#123D17
-    classDef ext fill:#FFF3E0,stroke:#EF6C00,color:#4A2600
-    class S1,S2,S3,S4,S5,S6 ci
-    class Argo,Apps,Ingress cd
-    class Sonar,Hub,Git,Trig ext
+    Repo --> Checkout
+    Sonar -.-> SC[(SonarCloud)]
+    Build --> Hub[(Docker Hub<br/>penchaljdevops/*)]
+    Commit --> Manifests
+    Manifests --> Watch
+    Sync -->|apply desired state| K8S
+    Hub -. image pull :SHA .-> K8S
 ```
 
 ### Pipeline Stages
 
-| # | Stage | What happens | Tool |
+| # | Stage | Tool | What happens |
 |---|---|---|---|
-| 1 | Checkout | Full history (`fetch-depth: 0`) so SonarCloud can analyze it properly | `actions/checkout@v4` |
-| 2 | Static code analysis | Scans `vote`, `result` and `worker` (excluding `node_modules`, `bin`, `obj`) | SonarCloud |
-| 3 | Registry login | Authenticates to Docker Hub | `docker/login-action@v3` |
-| 4 | Build & push | Builds and pushes `vote-app`, `result-app` and `worker-app`, each tagged `latest` and with the commit SHA | `docker/build-push-action@v5` |
-| 5 | Update manifests | Writes the SHA-tagged images into `k8s/base/{vote,result,worker}-deployment.yml` | `sed` |
-| 6 | GitOps commit | Commits and pushes the manifest change as `github-actions[bot]` (only when something changed) | `git` |
-| 7 | Continuous delivery | Detects the new commit and syncs `k8s/base` to the cluster with auto-sync, prune and self-heal | Argo CD |
+| 1 | Checkout | `actions/checkout@v4` | Full history (`fetch-depth: 0`) for accurate SonarCloud analysis |
+| 2 | Code quality | SonarCloud | Static analysis of `vote`, `result`, `worker` (excludes `node_modules`, `bin`, `obj`) |
+| 3 | Build & push | `docker/build-push-action@v5` | Builds the 3 images and pushes `:latest` and an immutable `:<commit-sha>` tag to Docker Hub |
+| 4 | Update manifests | `sed` | Rewrites the `image:` lines in `k8s/base/*-deployment.yml` to the new SHA tag |
+| 5 | Commit to Git | `github-actions[bot]` | Commits `chore: update images to <sha>` and pushes to `main` (`contents: write`) |
+| 6 | Sync | Argo CD | Detects the manifest change in `k8s/base` and applies it to the cluster |
+| 7 | Self-heal / prune | Argo CD | Reverts manual drift in the cluster and deletes resources removed from Git |
 
-The bot commit only touches `k8s/base/`, which is outside the workflow's path filter, so it does not start the pipeline again.
+### Argo CD Setup
+
+The Argo CD `Application` is defined in [`argocd/voting-app.yaml`](argocd/voting-app.yaml):
+
+- **Source:** this repo, `HEAD`, path `k8s/base` (Kustomize)
+- **Destination:** in-cluster (`https://kubernetes.default.svc`), namespace `default`
+- **Sync policy:** automated with `prune: true`, `selfHeal: true`, `CreateNamespace=true`
+
+Register the application once Argo CD is installed in the `argocd` namespace:
+
+```bash
+kubectl apply -f argocd/voting-app.yaml
+```
 
 ### Required GitHub Secrets
 
 | Secret Name | Description |
 |---|---|
-| `SONAR_TOKEN` | SonarCloud token (organization `penchalj`) |
 | `DOCKERHUB_USERNAME` | Docker Hub username |
 | `DOCKERHUB_TOKEN` | Docker Hub access token |
-
-`GITHUB_TOKEN` is provided automatically. The job requests `contents: write` so it can push the updated manifests.
-
-### Argo CD Setup
-
-Install Argo CD in the cluster, then register the application once:
-
-```bash
-kubectl create namespace argocd
-kubectl apply -n argocd -f https://raw.githubusercontent.com/argoproj/argo-cd/stable/manifests/install.yaml
-
-kubectl apply -f argocd/voting-app.yaml
-```
-
-From then on, every successful pipeline run is deployed automatically. Manual changes to the cluster are reverted by self-heal.
+| `SONAR_TOKEN` | SonarCloud token |
+| `GITHUB_TOKEN` | Provided automatically; used to push the manifest update |
 
 ---
 
